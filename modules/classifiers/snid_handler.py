@@ -254,7 +254,7 @@ class SnidHandler:
                         cur.execute(
                             """
                             UPDATE pipeline_classification_snid
-                            SET tides_id = %s, sn_type = %s, probability = %s, version = %s, z = %s, zerr = %s, phase = %s, results_file = %s
+                            SET tides_id = %s, sn_type = %s, probability = %s, version = %s, z = %s, zerr = %s, phase = %s, results_file = %s, created = NOW()
                             WHERE tides_specid = %s
                             """,
                             (int(tides_id), sn_type, rlap, version, z, zerr, phase, results_file, int(tides_specid))
@@ -280,7 +280,7 @@ class SnidHandler:
                     cur.execute(
                         """
                         UPDATE pipeline_classification_snid
-                        SET sn_type = %s, probability = %s, version = %s, z = %s, zerr = %s, phase = %s
+                        SET sn_type = %s, probability = %s, version = %s, z = %s, zerr = %s, phase = %s, created = NOW()
                         WHERE tides_id = %s
                         """,
                         (sn_type, rlap, version, z, zerr, phase, int(tides_id))

@@ -416,7 +416,8 @@ def store_global(
                             z                      = EXCLUDED.z,
                             zerr                   = EXCLUDED.zerr,
                             phase                  = EXCLUDED.phase,
-                            notes                  = EXCLUDED.notes
+                            notes                  = EXCLUDED.notes,
+                            created                = NOW()
                         """,
                         (
                             int(tides_specid), int(tides_id), sn_type,
@@ -447,7 +448,8 @@ def store_global(
                             z                      = EXCLUDED.z,
                             zerr                   = EXCLUDED.zerr,
                             phase                  = EXCLUDED.phase,
-                            notes                  = EXCLUDED.notes
+                            notes                  = EXCLUDED.notes,
+                            created                = NOW()
                         """,
                         (
                             int(tides_id), sn_type,

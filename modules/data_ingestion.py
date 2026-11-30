@@ -1394,7 +1394,7 @@ class DataIngestion(Module):
 
     def generate_thumbnail(self, wavelength, flux, thumbnail_file):
         """
-        Generates a thumbnail plot for the spectrum and saves it as a PNG file.
+        Generate a thumbnail from 5 Å mean-flux bins.
         """
         try:
             static_plots_dir = self.config['data_paths']['static_plots_dir']
@@ -1403,8 +1403,27 @@ class DataIngestion(Module):
 
             hardcoded_thumbnail_path = os.path.join(static_plots_dir, os.path.basename(thumbnail_file))
 
+            wavelength = np.asarray(wavelength, dtype=float)
+            flux = np.asarray(flux, dtype=float)
+            valid = np.isfinite(wavelength) & np.isfinite(flux)
+            wavelength, flux = wavelength[valid], flux[valid]
+            if not wavelength.size:
+                self.logger.warning(f"No finite spectrum data for thumbnail: {thumbnail_file}")
+                return
+
+            bins, indices = np.unique(np.floor(wavelength / 5), return_inverse=True)
+            counts = np.bincount(indices)
+            binned_wave = bins * 5 + 2.5
+            binned_flux = np.bincount(indices, weights=flux) / counts
+
             plt.figure(figsize=(4, 3))  # Thumbnail size
-            plt.plot(wavelength, flux, color='blue', linewidth=0.5)
+            plt.plot(binned_wave, binned_flux, color='blue', linewidth=0.5)
+            in_range = (binned_wave >= 4000) & (binned_wave <= 9000)
+            if np.any(in_range):
+                ymin = np.min(binned_flux[in_range])
+                ymax = np.max(binned_flux[in_range])
+                if ymin < ymax:
+                    plt.ylim(ymin, ymax)
             plt.xlabel('Wavelength [Å]')
             plt.ylabel('Flux')
             plt.title('Spectrum Thumbnail')

@@ -134,7 +134,8 @@ def run(night=None, objects=None, logger=None, config=None):
                     subclass = EXCLUDED.subclass,
                     probability = EXCLUDED.probability,
                     version = EXCLUDED.version,
-                    notes = EXCLUDED.notes
+                    notes = EXCLUDED.notes,
+                    created = NOW()
             """, (
                 result.get("obj_name"),  # tides_id (use obj_name for testing)
                 result.get("auto_class_test", "Unknown"),  # sn_type

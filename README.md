@@ -67,6 +67,23 @@ Notes:
 
 ---
 
+## Classification timestamps
+
+The `created` column on the SNID, Superfit/NGSF and Global classification
+tables records when the currently stored result was written. Inserts use the
+database's `DEFAULT NOW()`; pipeline updates explicitly refresh it. Despite
+its name, it is not the original row creation time after a rerun.
+
+Add `created TIMESTAMPTZ DEFAULT NOW()` to all five classification tables
+(including DASH and ED) in each database before deploying this version. Adding
+the column to existing rows does not recover their original classification
+times; they must not be interpreted as historical run times. DASH/ED writers
+and any other external or legacy writers must also refresh `created` on update;
+the pipeline currently has no DASH or ED persistence handlers. No timestamp
+trigger is installed by this change.
+
+---
+
 ## Configuration
 
 The pipeline reads a YAML config and environment variables.

@@ -408,7 +408,7 @@ class NgsfHandler:
                             """
                             UPDATE pipeline_classification_superfit
                                SET tides_id = %s, sn_type = %s, probability = %s,
-                                   version = %s, z = %s, results_file = %s
+                                   version = %s, z = %s, results_file = %s, created = NOW()
                              WHERE tides_specid = %s
                             """,
                             (int(tides_id), sn_type, prob, version, z,
@@ -442,7 +442,7 @@ class NgsfHandler:
                     cur.execute(
                         """
                         UPDATE pipeline_classification_superfit
-                           SET sn_type = %s, probability = %s, version = %s, z = %s
+                           SET sn_type = %s, probability = %s, version = %s, z = %s, created = NOW()
                          WHERE tides_id = %s
                         """,
                         (sn_type, prob, version, z, int(tides_id)),
