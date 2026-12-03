@@ -546,7 +546,8 @@ class DataIngestion(Module):
                             primary_header=group[0]['primary_header'],
                             obj_uid=group[0]['obj_uid'],
                             stacked=True,
-                            source_specuids=[s['specuid'] for s in group if s['specuid']]
+                            source_specuids=[s['specuid'] for s in group if s['specuid']],
+                            is_temp_id=all(s.get('is_temp_id', False) for s in group),
                         )
                         
                         self.logger.info(f"Stacked spectrum for OBJ_UID {grouping_key}" f" saved with tides_specid {tides_specid}, adding to results")
@@ -617,7 +618,8 @@ class DataIngestion(Module):
             primary_header=spec['primary_header'],
             obj_uid=spec['obj_uid'],
             stacked=False,
-            source_specuids=None
+            source_specuids=None,
+            is_temp_id=spec.get('is_temp_id', False),
         )
         
         obj_results.append({
@@ -633,7 +635,7 @@ class DataIngestion(Module):
         self, tides_specid, tides_id, wave, flux, ivar, qual,
         metadata, fiber_meta, obrow, master_info, ra, dec,
         spectra_night_dir, fibinfodat, primary_header, obj_uid=None,
-        stacked=False, source_specuids=None
+        stacked=False, source_specuids=None, is_temp_id=False
     ):
         """
         Save spectrum file, thumbnail, and update tides_spec database.
@@ -769,6 +771,10 @@ class DataIngestion(Module):
             self._ensure_tides_cand(int(tides_id), name_for_bt)
         except Exception as e:
             self.logger.warning(f"Failed to ensure tides_cand({tides_id}): {e}")
+
+        if not is_temp_id:
+            self._sync_survey_identifiers(int(tides_id))
+            self._sync_photometry_events(int(tides_id))
         
         # Update tides_spec
         self.update_tides_spec(str(tides_id), tides_specid, metadata, spectrum_file, thumbnail_file)
@@ -1292,6 +1298,104 @@ class DataIngestion(Module):
                 conn.close()
             except Exception:
                 pass
+
+    def _sync_survey_identifiers(self, tides_id: int):
+        """Copy survey-native IDs from the separate TiDES ingest database."""
+        source = self.connect_to_db(db_name=os.getenv('TIDES_DB_NAME') or 'tides')
+        if not source:
+            self.logger.warning("[ingestion] Survey ID lookup unavailable for tides_id=%s", tides_id)
+            return
+        try:
+            with source.cursor() as cur:
+                cur.execute(
+                    """SELECT si.survey_name, s.transient_name
+                       FROM tides_master tm
+                       LEFT JOIN surveys s ON s.tides_id = tm.tides_id
+                       LEFT JOIN survey_ids si ON si.survey_id = s.source_survey_id
+                       WHERE tm.tides_id = %s""",
+                    (tides_id,),
+                )
+                rows = cur.fetchall()
+            if not rows:
+                self.logger.warning("[ingestion] No ingest database target for tides_id=%s; survey IDs unchanged", tides_id)
+                return
+            identifiers = {str(name): str(identifier) for name, identifier in rows
+                           if name is not None and identifier is not None}
+        except Exception:
+            self.logger.exception("[ingestion] Survey ID lookup failed for tides_id=%s; existing IDs unchanged", tides_id)
+            return
+        finally:
+            source.close()
+
+        destination = self.connect_to_db()
+        if not destination:
+            self.logger.warning("[ingestion] Cannot save survey IDs for tides_id=%s", tides_id)
+            return
+        try:
+            with destination:
+                with destination.cursor() as cur:
+                    cur.execute(
+                        "UPDATE tides_cand SET survey_identifiers = %s::jsonb WHERE tides_id = %s",
+                        (json.dumps(identifiers), tides_id),
+                    )
+                    if not cur.rowcount:
+                        self.logger.warning("[ingestion] No TOM target for survey IDs, tides_id=%s", tides_id)
+        except Exception:
+            self.logger.exception("[ingestion] Failed to save survey IDs for tides_id=%s", tides_id)
+        finally:
+            destination.close()
+
+    def _sync_photometry_events(self, tides_id: int):
+        """Copy available event dates from the separate TiDES ingest database."""
+        source = self.connect_to_db(db_name=os.getenv('TIDES_DB_NAME') or 'tides')
+        if not source:
+            self.logger.warning("[ingestion] Event date lookup unavailable for tides_id=%s", tides_id)
+            return
+        events = {}
+        queries = (
+            ('first_detection_mjd', 'SELECT jdmin FROM tides_master WHERE tides_id = %s', (tides_id,)),
+            ('first_selection_at', 'SELECT MIN(selection_time) FROM pipeline_selections WHERE tides_id = %s', (tides_id,)),
+            ('first_4most_post_at',
+             "SELECT MIN(request_time) FROM tides_4most_log WHERE tides_ids @> ARRAY[%s]::bigint[] AND method = 'POST' AND outcome <> 'dry_run'",
+             (tides_id,)),
+        )
+        try:
+            for key, sql, params in queries:
+                try:
+                    with source.cursor() as cur:
+                        cur.execute(sql, params)
+                        row = cur.fetchone()
+                    if key == 'first_detection_mjd' and row is None:
+                        self.logger.warning("[ingestion] No ingest database target for tides_id=%s; event dates unchanged", tides_id)
+                        return
+                    value = row[0] if row else None
+                    events[key] = value.isoformat() if isinstance(value, datetime) else value
+                except Exception:
+                    source.rollback()
+                    self.logger.warning("[ingestion] Unable to retrieve %s for tides_id=%s; preserving previous value",
+                                        key, tides_id, exc_info=True)
+        finally:
+            source.close()
+
+        if not events:
+            return
+        destination = self.connect_to_db()
+        if not destination:
+            self.logger.warning("[ingestion] Cannot save event dates for tides_id=%s", tides_id)
+            return
+        try:
+            with destination:
+                with destination.cursor() as cur:
+                    cur.execute(
+                        "UPDATE tides_cand SET photometry_events = COALESCE(photometry_events, '{}'::jsonb) || %s::jsonb WHERE tides_id = %s",
+                        (json.dumps(events, allow_nan=False), tides_id),
+                    )
+                    if not cur.rowcount:
+                        self.logger.warning("[ingestion] No TOM target for event dates, tides_id=%s", tides_id)
+        except Exception:
+            self.logger.exception("[ingestion] Failed to save event dates for tides_id=%s", tides_id)
+        finally:
+            destination.close()
 
     def _ensure_tides_cand(self, tides_id: int, name: Optional[str] = None):
         """Insert tides_id into tidestom.tides_cand if missing; upsert name if column exists."""

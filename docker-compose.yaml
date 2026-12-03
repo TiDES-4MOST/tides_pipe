@@ -11,6 +11,7 @@ services:
       DB_HOST: ${DB_HOST}
       DB_PORT: ${DB_PORT:-5432}
       DB_NAME: ${DB_NAME}
+      TIDES_DB_NAME: ${TIDES_DB_NAME:-spo_4most_tides}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
       SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL}

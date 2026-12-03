@@ -14,12 +14,20 @@ This README covers configuration, Docker-based deployment, local development, an
 
 1) Create a .env (not committed) with your remote DB and classifier URLs:
 ```env
+# Tidestom DB
 DB_HOST
 DB_PORT
 DB_NAME
 DB_USER
 DB_PASSWORD
 DB_SSLMODE=require
+
+# Main (read only) tides DB
+TIDES_DB_USER
+TIDES_DB_PASS
+TIDES_DB_NAME
+TIDES_DB_PORT
+TIDES_DB_HOST
 
 # Classifier services (inside compose network or external)
 CLASSIFIER_SNID_URL=http://snid_api:8000
@@ -81,6 +89,48 @@ times; they must not be interpreted as historical run times. DASH/ED writers
 and any other external or legacy writers must also refresh `created` on update;
 the pipeline currently has no DASH or ED persistence handlers. No timestamp
 trigger is installed by this change.
+
+---
+
+## Survey identifiers
+
+During spectrum ingestion, the pipeline copies survey-native identifiers from
+`surveys.transient_name` joined to `survey_ids.survey_name` in the TiDES ingest
+database into `tides_cand.survey_identifiers` in the separate TOM database.
+Identifiers are stored as strings, including large LSST IDs. The source
+connection uses `TIDES_DB_NAME` (default `tides`) with the same host, port and
+credentials as the TOM connection; ensure that role has SELECT permission on
+`tides_master`, `surveys` and `survey_ids`. Set `TIDES_DB_NAME` to the actual
+ingest database name in the Compose environment and recreate the pipeline
+container after changing it.
+
+Apply the `tides-db-scripts` survey-identifiers patch to the TOM database
+before deploying the TOM and pipeline changes. Existing TOM targets are not
+automatically backfilled: IDs are refreshed only when their spectra are
+ingested again, and remain a snapshot until then. Failed source lookups leave
+previously stored IDs untouched. Temporary targets are not matched by ID.
+The TOM target links and photometry use the stored IDs first; missing ZTF or
+LSST IDs fall back to a Lasair cone search.
+
+## Photometry event markers
+
+Apply the `tides-db-scripts` photometry-events patch to the TOM database before
+deploying. Spectrum ingestion copies the following optional source values to
+`tides_cand.photometry_events` for display on the light curve:
+
+- `tides_master.jdmin`: earliest recorded detection MJD across the object, not
+  necessarily a date for each individual survey.
+- Earliest `pipeline_selections.selection_time`: when TiDES first recorded a
+  selection, not necessarily the alert's observation time.
+- Earliest non-dry-run `tides_4most_log` POST request time containing the
+  object: the first logged submission attempt, which might have failed or had
+  an ambiguous outcome; it does not mean 4MOST accepted or ingested it.
+
+The ingest database role needs SELECT on `pipeline_selections` and
+`tides_4most_log` as well as `tides_master`. Older ingest schemas may not have
+these tables; unavailable dates are skipped and a warning is logged. The values
+are snapshots, refreshed during spectrum ingestion rather than live; existing
+TOM targets are not automatically backfilled. Missing dates produce no marker.
 
 ---
 
