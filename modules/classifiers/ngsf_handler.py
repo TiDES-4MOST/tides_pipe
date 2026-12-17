@@ -337,8 +337,15 @@ class NgsfHandler:
     # ------------------------------------------------------------------
 
     def _db_connect(self):
-        if self._db_conn is not None:
+        if self._db_conn is not None and dbutil and dbutil.is_alive(self._db_conn):
             return self._db_conn
+        if self._db_conn is not None:
+            self.log.warning("[ngsf] DB connection lost; reconnecting")
+            try:
+                self._db_conn.close()
+            except Exception:
+                pass
+            self._db_conn = None
         if not dbutil:
             self.log.warning("[ngsf] dbutil not available; results will not be saved to DB")
             return None

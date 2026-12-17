@@ -352,8 +352,8 @@ def store_global(
     # aborted-transaction state; all subsequent commands fail until rollback.
     try:
         conn.rollback()
-    except Exception:
-        pass
+    except Exception as e:
+        lg.warning(f"[tom_combiner] Rollback before upsert failed for tides_id={tides_id}: {e}")
 
     # Resolve tidesclass_id
     tidesclass_id: Optional[int] = None
@@ -371,7 +371,7 @@ def store_global(
                     else:
                         lg.debug(f"[tom_combiner] No tides_class row for name={tidesclass_name!r}")
         except Exception as e:
-            lg.debug(f"[tom_combiner] tidesclass lookup failed: {e}")
+            lg.warning(f"[tom_combiner] tidesclass lookup failed for tides_id={tides_id} name={tidesclass_name!r}: {e}")
 
     # Resolve tidesclass_subclass_id
     tidesclass_subclass_id: Optional[int] = None
@@ -393,7 +393,7 @@ def store_global(
                             f"main_class_id={tidesclass_id} sub_class={subclass_name!r}"
                         )
         except Exception as e:
-            lg.debug(f"[tom_combiner] subclass lookup failed: {e}")
+            lg.warning(f"[tom_combiner] subclass lookup failed for tides_id={tides_id} sub_class={subclass_name!r}: {e}")
 
     try:
         with conn:

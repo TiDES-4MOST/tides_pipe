@@ -229,7 +229,7 @@ def store_global(
                 if row:
                     tidesclass_id = row[0]
         except Exception as e:
-            lg.debug(f"[m25] tidesclass lookup failed for {canonical_name!r}: {e}")
+            lg.warning(f"[m25] tidesclass lookup failed for tides_id={tides_id} name={canonical_name!r}: {e}")
 
     try:
         with conn:
