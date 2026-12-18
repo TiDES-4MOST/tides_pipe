@@ -438,11 +438,16 @@ class NgsfHandler:
                 )
                 return
             except Exception as exc:
-                self.log.debug(
-                    f"[ngsf] Per-spectrum upsert failed; falling back to tides_id: {exc}"
+                # Don't fall back to the tides_id-only path here: it writes a row
+                # with no tides_specid (invisible on the TOM's per-spectrum view) and
+                # its UPDATE overwrites every NGSF row for the target.
+                self.log.warning(
+                    f"[ngsf] Per-spectrum upsert failed (tides_specid={tides_specid}, "
+                    f"tides_id={tides_id}); result NOT saved: {exc}"
                 )
+                return
 
-        # Legacy fallback — tides_id only
+        # Legacy path — only when no tides_specid is known
         try:
             with conn:
                 with conn.cursor() as cur:
