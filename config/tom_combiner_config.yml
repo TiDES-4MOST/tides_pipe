@@ -45,7 +45,7 @@ raw_to_tidesclass:
   AGN:      AGN
   LBV:      LBV
   M-star:   Other
-  Gal:      Other
+  Gal:      Galaxy   # internal-only class, published as 'Unclassified' (needs tides-db-scripts patch_006)
 
   # NGSF / M25 coarse classes
   SL:       SLSN-I
