@@ -23,4 +23,25 @@ def connect(creds: dict):
         password=creds.get("password") or "",
         dbname=creds.get("name") or creds.get("database"),
         sslmode=creds.get("sslmode", "prefer"),
+        connect_timeout=int(creds.get("connect_timeout", 10)),
+        # TCP keepalives: a connection left idle for a long time (e.g. while
+        # SNID/NGSF run) can otherwise be silently dropped in between.
+        keepalives=1,
+        keepalives_idle=30,
+        keepalives_interval=10,
+        keepalives_count=5,
     )
+
+
+def is_alive(conn) -> bool:
+    """True if *conn* is open and answers a trivial query."""
+    if conn is None or conn.closed:
+        return False
+    try:
+        conn.rollback()  # clear any aborted / idle-in-transaction state
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+        conn.rollback()
+        return True
+    except Exception:
+        return False

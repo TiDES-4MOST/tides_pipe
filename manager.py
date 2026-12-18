@@ -98,13 +98,30 @@ class PipelineManager:
         self.ngsf = NgsfHandler(config=self.config)
 
     def _get_db_connection(self):
-        """Get or create a reusable DB connection."""
-        if self._db_conn is None and dbutil:
+        """
+        Get the reusable DB connection, reconnecting if it has been closed or
+        dropped (e.g. by the remote server while classifiers were running).
+        """
+        if not dbutil:
+            return self._db_conn
+        if self._db_conn is not None and dbutil.is_alive(self._db_conn):
+            return self._db_conn
+        old = self._db_conn
+        if old is not None:
+            logging.getLogger("manager").warning("[db] Connection lost; reconnecting")
             try:
-                creds = dbutil.load_creds(self.config)
-                self._db_conn = dbutil.connect(creds)
+                old.close()
             except Exception:
                 pass
+        try:
+            creds = dbutil.load_creds(self.config)
+            self._db_conn = dbutil.connect(creds)
+        except Exception as e:
+            logging.getLogger("manager").error(f"[db] Reconnect failed: {e}")
+            self._db_conn = None
+        # The status connection is the same object; keep it in step
+        if self._status_conn is old:
+            self._status_conn = self._db_conn
         return self._db_conn
     
     def _close_db_connection(self):
@@ -206,6 +223,8 @@ class PipelineManager:
         """Update pipeline status if status tracking is available."""
         if self._status_conn and self.current_night and status_store:
             try:
+                if self._status_conn is self._db_conn:
+                    self._get_db_connection()  # reconnects (and updates _status_conn) if dropped
                 status_store.upsert_status(
                     self._status_conn,
                     self.current_night,
@@ -220,6 +239,8 @@ class PipelineManager:
         """Add a status event if status tracking is available."""
         if self._status_conn and self.current_night and status_store:
             try:
+                if self._status_conn is self._db_conn:
+                    self._get_db_connection()  # reconnects (and updates _status_conn) if dropped
                 status_store.add_event(
                     self._status_conn,
                     self.current_night,
@@ -405,8 +426,7 @@ class PipelineManager:
         classification_results: list of dicts:
             [{obj_id, tides_specid, snid: {...}, ngsf: {...}, dash: {...}, siren: {...}}]
         """
-        conn = self._get_db_connection()
-        if not conn:
+        if not self._get_db_connection():
             logger.warning("[combiner] No DB connection; skipping combination step")
             return
 
@@ -417,6 +437,12 @@ class PipelineManager:
         for item in classification_results:
             obj_id       = item.get("obj_id")
             tides_specid = item.get("tides_specid")
+            # Re-check per object: a dropped connection is replaced rather
+            # than failing every remaining upsert
+            conn = self._get_db_connection()
+            if not conn:
+                logger.error(f"[{combiner_name}] No DB connection; cannot store obj={obj_id}")
+                continue
             try:
                 if combiner_name == "tom":
                     combined = tom_combine(
@@ -525,17 +551,20 @@ class PipelineManager:
 
         return results
 
-    def run(self, night=None, objects=None, one_shot: bool = False, sleep_seconds: int = 60, env: str = "operations"):
+    def _apply_env(self, env: str) -> None:
+        """Make config env-aware: spectra_dir becomes <base>/<env>, as ingestion writes it."""
         # Inject env into config so modules can use it (e.g. for path construction)
         self.config["env"] = env
-        # Ensure spectra_dir in config is env-aware so util paths align with ingestion
         dp = self.config.setdefault("data_paths", {})
         base = dp.get("spectra_dir") or "/data/spectra"
         allowed_envs = ("operations", "dev")
         tail = os.path.basename(os.path.normpath(base))
         base_root = os.path.dirname(os.path.normpath(base)) if tail in allowed_envs else base
         dp["spectra_dir"] = os.path.join(base_root, env)
-        
+
+    def run(self, night=None, objects=None, one_shot: bool = False, sleep_seconds: int = 60, env: str = "operations"):
+        self._apply_env(env)
+
         logger = setup_logger(night, self.config)
         self.current_night = str(night or "")
         obj_names: list = []  # tides_id list for legacy
@@ -660,38 +689,66 @@ class PipelineManager:
                     continue
         return sorted(set(ids))
 
-    def classify_night(self, night: str, objects: Optional[list[int]] = None, logger: Optional[logging.Logger] = None) -> dict:
+    def classify_night(self, night: str, objects: Optional[list[int]] = None,
+                       logger: Optional[logging.Logger] = None, env: str = "operations") -> dict:
         """
-        Run SNID classification only for the given night.
-        If objects is None, derive from spectra directory.
+        Re-run classification (SNID + NGSF + combiner) for spectra already
+        ingested for *night*, without re-ingesting. Spectra are found in
+        tides_spec by their file path (<spectra_dir>/<env>/<night>/...).
+        *objects* optionally restricts this to a subset of tides_ids.
+        Existing per-classifier and global rows are updated in place.
         """
+        self._apply_env(env)
         self.current_night = str(night)
         lg = logger or setup_logger(night, self.config)
-        lg.info(f"[classify_night] Starting SNID-only classification for night={night}")
+        lg.info(f"[classify_night] Re-classifying night={night} env={env}"
+                + (f" objects={objects}" if objects else ""))
 
-        # Build spectrum_map by querying DB for existing spectra
         conn = self._get_db_connection()
-        obj_names = [str(o) for o in (objects or self.list_spectra_objects(night))]
-        spectrum_map = {}
-        
-        if conn and obj_names:
-            try:
-                with conn.cursor() as cur:
-                    cur.execute("""
-                        SELECT tides_id, tides_specid, filepath
-                        FROM tides_spec
-                        WHERE tides_id = ANY(%s)
-                    """, ([int(o) for o in obj_names],))
-                    for row in cur.fetchall():
-                        tid, spec_id, fpath = row
-                        spectrum_map[str(tid)] = {'tides_specid': spec_id, 'filepath': fpath}
-            except Exception as e:
-                lg.warning(f"[classify_night] Failed to load spectrum map: {e}")
-        
-        if not spectrum_map:
-            lg.warning(f"[classify_night] No spectra found for night={night}")
+        if not conn:
+            lg.error("[classify_night] No DB connection")
             return {"night": night, "count": 0, "results": []}
 
+        night_dir = util_spectra_night_dir(self.config, self.current_night, ensure=False)
+        prefix = night_dir.rstrip("/") + "/"
+        spectrum_map: dict = {}
+        try:
+            with conn.cursor() as cur:
+                sql = """
+                    SELECT tides_id, tides_specid, filepath
+                    FROM tides_spec
+                    WHERE filepath LIKE %s
+                """
+                params: list = [prefix.replace("%", r"\%").replace("_", r"\_") + "%"]
+                if objects:
+                    sql += " AND tides_id = ANY(%s)"
+                    params.append([int(o) for o in objects])
+                # Oldest first, so the latest spectrum of a target wins below
+                sql += " ORDER BY obs_date NULLS FIRST, tides_specid"
+                cur.execute(sql, params)
+                rows = cur.fetchall()
+        except Exception as e:
+            lg.error(f"[classify_night] Failed to load spectra for night={night}: {e}")
+            rows = []
+        finally:
+            try:
+                conn.rollback()  # don't leave the shared connection idle in a transaction
+            except Exception:
+                pass
+
+        for tid, spec_id, fpath in rows:
+            # One spectrum per target, as in the ingestion path
+            spectrum_map[str(tid)] = {"tides_specid": spec_id, "filepath": fpath}
+        n_multi = len(rows) - len(spectrum_map)
+        if n_multi:
+            lg.info(f"[classify_night] {n_multi} older spectra skipped (latest spectrum per target is used)")
+
+        if not spectrum_map:
+            lg.warning(f"[classify_night] No ingested spectra found under {prefix}")
+            return {"night": night, "count": 0, "results": []}
+
+        obj_names = list(spectrum_map.keys())
+        lg.info(f"[classify_night] {len(obj_names)} targets to classify")
         results = self._run_classifiers(self.current_night, obj_names, spectrum_map, lg)
         lg.info(f"[classify_night] Classification finished for {len(results)} objects")
         self._run_m25_combination(results, lg)
